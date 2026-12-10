@@ -117,6 +117,7 @@ def main():
             args = record['args']
             return [args[i+1] for i, value in enumerate(args) if value == '--mount']
         codex_name = 'codex-isolated-repo-with-spaces-' + hashlib.sha256(os.fsencode(str(repo))).hexdigest()[:16]
+        claude_name = 'claude-isolated-repo-with-spaces-' + hashlib.sha256(os.fsencode(str(repo))).hexdigest()[:16]
         def workspace_destination(path):
             name = re.sub(rb'[^A-Za-z0-9_.-]', b'-', os.fsencode(path.name))[:48].decode('ascii')
             return '/workspaces/' + name + '-' + hashlib.sha256(os.fsencode(str(path))).hexdigest()[:16]
@@ -191,7 +192,7 @@ def main():
             _, result = launch(agent, extra={'FAKE_GIT_HOOK': str(hook)}, ok=False)
             assert result.returncode == 3 and '.git/config or .git/hooks' in result.stderr
             hook.unlink()
-            name = codex_name if agent == 'codex' else 'claude-isolated'
+            name = codex_name if agent == 'codex' else claude_name
             records, result = launch(agent, extra={'FAKE_CONTAINER': name, 'FAKE_RUNNING': 'true'}, ok=False)
             if agent == 'codex':
                 assert f'podman attach {name}' in result.stderr and f'podman stop {name}' in result.stderr
@@ -228,6 +229,21 @@ def main():
         alias.symlink_to(repo, target_is_directory=True)
         records, _ = launch('claude', cwd=alias)
         assert destination == podman_run(records)['args'][podman_run(records)['args'].index('--workdir') + 1]
+        # Claude container names are per repository, so different repositories run concurrently.
+        for cwd in (repo, repo / 'subdir', alias):
+            records, _ = launch('claude', cwd=cwd)
+            assert container_name(podman_run(records)) == claude_name
+        records, result = launch('claude', cwd=other, extra={'FAKE_CONTAINER': claude_name, 'FAKE_RUNNING': 'true'})
+        assert container_name(podman_run(records)) not in (claude_name, 'claude-isolated')
+        assert f'Container: {container_name(podman_run(records))}' in result.stderr
+        records, _ = launch('claude', cwd=other, extra={'FAKE_CONTAINER': 'claude-isolated', 'FAKE_RUNNING': 'true'})
+        assert any(x['args'][0] == 'run' for x in records)
+        records, _ = launch('claude', extra={'CLAUDE_ISOLATED_CONTAINER_NAME': 'custom-claude'})
+        assert container_name(podman_run(records)) == 'custom-claude'
+        launch('claude', extra={'CLAUDE_ISOLATED_CONTAINER_NAME': 'custom-claude',
+                                'FAKE_CONTAINER': 'custom-claude', 'FAKE_RUNNING': 'true'}, ok=False)
+        _, result = launch('claude', 'verify', cwd=base.parent)
+        assert 'Run verify inside a Git repository' in result.stdout
         # Codex identities are canonical, bounded, safe, and independent of remotes.
         for cwd in (repo, repo / 'subdir', alias):
             records, _ = launch('codex', cwd=cwd)
@@ -270,9 +286,10 @@ def main():
             {'Type': 'bind', 'Source': str(repo), 'Destination': destination},
             {'Type': 'volume', 'Name': 'claude-state', 'Destination': '/state/claude'}],
             'Config': {'WorkingDir': destination}}
-        launch('claude', 'verify', extra={'FAKE_CONTAINER': 'claude-isolated', 'FAKE_INSPECT': json.dumps([inspected])})
+        _, result = launch('claude', 'verify', extra={'FAKE_CONTAINER': claude_name, 'FAKE_INSPECT': json.dumps([inspected])})
+        assert f'Checking running container {claude_name}' in result.stdout
         inspected['Mounts'].append({'Type': 'bind', 'Source': '/tmp', 'Destination': '/extra'})
-        launch('claude', 'verify', extra={'FAKE_CONTAINER': 'claude-isolated', 'FAKE_INSPECT': json.dumps([inspected])}, ok=False)
+        launch('claude', 'verify', extra={'FAKE_CONTAINER': claude_name, 'FAKE_INSPECT': json.dumps([inspected])}, ok=False)
         inspected = {'Mounts': [
             {'Type': 'bind', 'Source': str(repo), 'Destination': workspace_destination(repo)},
             {'Type': 'volume', 'Name': 'codex-state', 'Destination': '/state'}],

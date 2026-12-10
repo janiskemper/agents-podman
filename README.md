@@ -70,8 +70,9 @@ launcher installation directory; the existing `CODEX_ISOLATED_INSTALL_DIR`
 fallback is retained. Image, state volume, and container names can be overridden
 with the corresponding `CODEX_ISOLATED_*` or `CLAUDE_ISOLATED_*` variables
 (`IMAGE`, `STATE_VOLUME`, `CONTAINER_NAME`, and `LOGIN_CONTAINER_NAME`).
-`CODEX_ISOLATED_CONTAINER_NAME` is an exact name override; using the same override
-for different repositories prevents those sessions from running concurrently.
+`CODEX_ISOLATED_CONTAINER_NAME` and `CLAUDE_ISOLATED_CONTAINER_NAME` are exact name
+overrides; using the same override for different repositories prevents those
+sessions from running concurrently.
 
 Both agent versions are pinned. Base images, the Claude installer script, and Debian package repositories are not digest/snapshot pinned, so builds are repeatable but not bit-for-bit reproducible.
 
@@ -176,20 +177,19 @@ names beginning `_AGENTS_` for their internal environment snapshot.
 
 ### Concurrent sessions
 
-Codex sessions in different repositories may run concurrently. Each container is
-named `codex-isolated-<name>-<id>`, using the sanitized repository basename
+Codex and Claude sessions in different repositories may run concurrently. Each
+container is named `codex-isolated-<name>-<id>` or `claude-isolated-<name>-<id>`, using the sanitized repository basename
 (truncated to 48 characters) and the first 16 hexadecimal characters of SHA-256
 of the canonical Git root. Names are stable across launches and subdirectories;
 separate clones get different names even when they have the same basename or
 remote. Moving a clone changes its container name. The launcher prints the name.
 
-The same repository allows one normal Codex session at a time. Both launchers
+The same repository allows one normal isolated session at a time. Both launchers
 hold a host-side lock for the canonical repository while Podman runs. A second
 isolated session using the same repository is rejected, including across Codex
 and Claude, to avoid conflicting private SELinux relabels. Workspace labels on
 running containers also prevent relabeling after a launcher detaches, including
-containers started with the older fixed name. Claude continues to use its fixed
-`claude-isolated` name and allows one Claude container at a time.
+containers started with the older fixed `codex-isolated` or `claude-isolated` names.
 
 List active sessions, reconnect to one, or stop it with:
 
@@ -204,6 +204,9 @@ container with the selected name is removed automatically. Repository locks are
 advisory and do not cover containers started directly with Podman; keep
 `XDG_RUNTIME_DIR` consistent between launches. Do not delete lock files while
 sessions are running.
+
+All Claude containers likewise share `claude-state`, including credentials,
+settings, history, and project trust for every repository.
 
 All Codex containers share `codex-state`, including authentication, global and TUI
 configuration, and session/history state. Each container still mounts only its
@@ -338,11 +341,13 @@ These checks reduce the risk of accidentally mounting a broad host directory.
 
 ```bash
 codex-isolated verify
+claude-isolated verify
 ```
 
-Run `verify` inside the repository to check its running Codex container. Outside a
+Run `verify` inside the repository to check its running agent container. Outside a
 repository, general setup checks still run and live-container checks are skipped.
-An explicit `CODEX_ISOLATED_CONTAINER_NAME` selects that container for verification.
+An explicit `CODEX_ISOLATED_CONTAINER_NAME` or `CLAUDE_ISOLATED_CONTAINER_NAME`
+selects that container for verification.
 
 For manual checks, use `podman ps` to find the container name and replace
 `<container-name>` below:

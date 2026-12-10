@@ -8,7 +8,7 @@ RUN_ENV_EXPORTS=()
 
 IMAGE="${CLAUDE_ISOLATED_IMAGE:-localhost/claude-one-folder}"
 STATE_VOLUME="${CLAUDE_ISOLATED_STATE_VOLUME:-claude-state}"
-RUN_CONTAINER_NAME="${CLAUDE_ISOLATED_CONTAINER_NAME:-claude-isolated}"
+RUN_CONTAINER_NAME="${CLAUDE_ISOLATED_CONTAINER_NAME:-}"
 LOGIN_CONTAINER_NAME="${CLAUDE_ISOLATED_LOGIN_CONTAINER_NAME:-claude-isolated-login}"
 RUN_ENV_ARGS=()
 ENV_NAMES=()
@@ -170,6 +170,18 @@ cleanup_stale_container() {
   fi
 }
 
+repository_identity() {
+  local repo_name repo_hash
+  require_command sha256sum
+  repo_hash="$(printf '%s' "$1" | sha256sum)"
+  repo_name="$(printf '%s' "${1##*/}" | LC_ALL=C tr -c 'A-Za-z0-9_.-' '-')"
+  printf '%s-%s\n' "${repo_name:0:48}" "${repo_hash:0:16}"
+}
+
+repository_container_name() {
+  printf 'claude-isolated-%s\n' "$(repository_identity "$1")"
+}
+
 workspace_root() {
   local root home_real
 
@@ -190,25 +202,22 @@ workspace_root() {
 }
 
 run_claude() {
-  local workspace secret workspace_id workspace_name container_workspace git_before status=0
+  local workspace secret container_workspace git_before status=0
   workspace="$(workspace_root)"
   # Linked worktrees and external Git dirs cannot work with a root-only mount.
   [[ -d "$workspace/.git" && ! -L "$workspace/.git" ]] \
     || fail "linked worktrees, submodule roots, and external Git directories are not supported; use a standalone clone"
-  workspace_id="$(printf '%s' "$workspace" | sha256sum)"
-  workspace_id="${workspace_id:0:16}"
-  workspace_name="$(printf '%s' "${workspace##*/}" | LC_ALL=C tr -c 'a-zA-Z0-9_.-' '-')"
-  workspace_name="${workspace_name:0:48}"
-  container_workspace="/workspaces/${workspace_name}-${workspace_id}"
+  container_workspace="/workspaces/$(repository_identity "$workspace")"
 
   for secret in "${SECRET_NAMES[@]}"; do
     podman secret exists "$secret" || fail "Podman secret '$secret' is unavailable; create it on the host first"
   done
 
-  cleanup_stale_container "$RUN_CONTAINER_NAME"
+  [[ -n "$RUN_CONTAINER_NAME" ]] || RUN_CONTAINER_NAME="$(repository_container_name "$workspace")"
   lock_workspace "$workspace"
+  cleanup_stale_container "$RUN_CONTAINER_NAME"
 
-  printf 'Workspace: %s\n' "$workspace" >&2
+  printf 'Workspace: %s\nContainer: %s\n' "$workspace" "$RUN_CONTAINER_NAME" >&2
   git_before="$(git_metadata_digest "$workspace")"
 
   run_selected_podman run --rm -it \
@@ -268,7 +277,7 @@ show_version() {
 }
 
 verify_setup() {
-  local rootless enforcing privileged caps security_opts
+  local rootless enforcing privileged caps security_opts workspace
 
   printf 'Checking Podman...\n'
   rootless="$(podman info --format '{{.Host.Security.Rootless}}')"
@@ -306,6 +315,16 @@ verify_setup() {
   printf '  persistent host data: Claude state volume only\n'
   printf '  host environment: only explicitly selected variables/secrets in run mode\n'
   printf '  SSH agent/container socket: not mounted or forwarded\n'
+
+  if [[ -z "$RUN_CONTAINER_NAME" ]]; then
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      workspace="$(workspace_root)"
+      RUN_CONTAINER_NAME="$(repository_container_name "$workspace")"
+    else
+      printf '\nRun verify inside a Git repository for live-container checks.\n'
+      return
+    fi
+  fi
 
   if podman container exists "$RUN_CONTAINER_NAME" \
     && [[ "$(podman inspect --format '{{.State.Running}}' "$RUN_CONTAINER_NAME")" == "true" ]]; then
